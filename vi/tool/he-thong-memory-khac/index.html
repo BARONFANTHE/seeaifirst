@@ -78,6 +78,14 @@ html, body {
   overflow: hidden;
 }
 ::selection { background: var(--selection); }
+/* DEC-131: static fallback when data fails to load */
+html.saf-static, html.saf-static body { height: auto; overflow: auto; }
+html.saf-static #app { display: none; }
+html.saf-static #prerender-content { max-width: 760px; margin: 0 auto; padding: 16px 20px 48px; line-height: 1.6; }
+html.saf-static #prerender-content a { color: #60a5fa; }
+.saf-static-notice { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 10px 20px; border-bottom: 1px solid var(--border); font-size: 14px; }
+.saf-static-notice button { font: inherit; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: inherit; cursor: pointer; }
+.saf-static-notice a { color: #60a5fa; }
 ::-webkit-scrollbar { width: 5px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 99px; }
@@ -3187,12 +3195,52 @@ function updateJsonLd() {
   } catch (e) { /* fail-soft */ }
 }
 
+// ═══ Initial dataset load (DEC-131) ═══
+async function loadInitialDataset(url) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000));
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('fetch-fail');
+      return await res.json();
+    } catch (e) { /* retry once, then give up */ }
+  }
+  return null;
+}
+
+// Data could not load: show the prerendered page as a readable static page.
+// URL, <html lang>, canonical, hreflang and JSON-LD stay exactly as prerendered.
+function showStaticFallback() {
+  console.warn('See AI First: data failed to load; showing static page');
+  document.documentElement.classList.add('saf-static');
+  const isVi = currentLang === 'vi';
+  const bar = document.createElement('div');
+  bar.className = 'saf-static-notice';
+  bar.setAttribute('role', 'status');
+  const msg = document.createElement('span');
+  msg.textContent = isVi
+    ? 'Không tải được dữ liệu. Đang hiển thị bản tĩnh.'
+    : 'Could not load data. Showing the static version.';
+  bar.appendChild(msg);
+  const reload = document.createElement('button');
+  reload.type = 'button';
+  reload.textContent = isVi ? 'Tải lại' : 'Reload';
+  reload.addEventListener('click', () => location.reload());
+  bar.appendChild(reload);
+  if (isVi) {
+    const en = document.createElement('a');
+    en.href = (stripViPrefix(location.pathname) || '/') + (location.search || '');
+    en.textContent = 'Xem bản tiếng Anh';
+    bar.appendChild(en);
+  }
+  document.body.insertBefore(bar, document.body.firstChild);
+}
+
 // ═══ Init ═══
 async function init() {
   try {
-    // PR16: remove prerender shell content on SPA boot
+    // DEC-131: keep prerender visible until the SPA has rendered (removed at end of init)
     const prerenderEl = document.getElementById('prerender-content');
-    if (prerenderEl) prerenderEl.remove();
 
     // PR7: detect lang before fetch (URL wins — Hard Rule 6)
     setLang(detectInitialLang());
@@ -3206,22 +3254,12 @@ async function init() {
       new Promise(resolve => setTimeout(() => resolve(null), 3000))
     ]).catch(() => null);
 
-    let fetchedData;
-    try {
-      const res = await fetch(dataUrl);
-      if (!res.ok) throw new Error('fetch-fail');
-      fetchedData = await res.json();
-    } catch {
-      // DEC-059: vi fetch fail → fallback EN + clean URL
-      if (currentLang === 'vi') {
-        setLang('en');
-        updateLangToggleLabel();
-        const enPath = stripViPrefix(location.pathname) || '/';
-        const enUrl = enPath + (location.search || '');
-        history.replaceState(history.state, '', enUrl);
-      }
-      const fallback = await fetch('/data.json');
-      fetchedData = await fallback.json();
+    // DEC-131 (replaces DEC-059): load the URL's dataset, retry once; on failure keep
+    // URL, head and prerender as a static page — never switch language automatically.
+    const fetchedData = await loadInitialDataset(dataUrl);
+    if (!fetchedData) {
+      showStaticFallback();
+      return;
     }
     data = fetchedData;
     buildSlugMap(data);
@@ -3429,6 +3467,9 @@ async function init() {
       // Router core init (v7.0 PR2 — scaffold, no routes registered yet)
       AppRouter.init();
     }
+
+    // DEC-131: SPA has rendered — drop the prerender shell content
+    if (prerenderEl) prerenderEl.remove();
 
   } catch (err) {
     console.error('Failed to load data.json:', err);
